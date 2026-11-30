@@ -1,6 +1,41 @@
 # CallbackAI
 
+**No minute cap. No per-minute billing. Talk as long as you want.**
+
 Talk to an AI in Linphone and ask it to call you back at a time you choose.
+
+## Why it's different
+
+Most phone AI charges you by the minute, needs a paid Twilio number, a card,
+and an account. CallbackAI needs none of that.
+
+- **Unlimited talk time — no minute cap.** There is no 10-minutes-a-month
+  free tier and no per-minute charge anywhere in the code. The only real
+  limits are your free LLM provider's daily quota and your VM.
+- **It calls you back.** Say "call me in one minute" and it rings you. Say
+  "ask Luffy to make a 3D website" and it works on it, then rings you when
+  it's done. Other phone bots only answer — they never call you first.
+- **It remembers you.** Shared memory across calls, so it knows what you
+  asked last time and what it promised to do.
+- **It calls you on its own, too.** Good-morning, afternoon and evening
+  check-in calls at times you pick — the bot starts the call, not you.
+- **No card, no KYC, no paid number.** Two free Linphone accounts and a free
+  LLM route (Groq free tier works). No Twilio, no Retell, no Vapi bill.
+- **Self-hosted, yours.** Runs on your own VM. No minute counter on someone
+  else's server, no account that can be shut off.
+
+The thing that matters most is the callback: the bot doesn't just answer
+your call, it rings you back when the work is done. That is what no other
+free option does.
+
+| | CallbackAI | Paid phone AI (Retell / Vapi / Bolna) | agentring hosted free |
+| --- | --- | --- | --- |
+| Minute cap | **None** | Per-minute billing | 10 min / month |
+| Phone number | Free Linphone account | Paid Twilio number | App + account |
+| Card / KYC | None | Card needed | Account needed |
+| Calls you back | Yes, timed + when work is done | No | No |
+| Memory across calls | Yes | Varies | No |
+| Proactive check-in calls | Yes | No | No |
 
 ## What it does
 
