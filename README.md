@@ -117,6 +117,8 @@ prompt) without placing a call — run it first.
    *"ask Luffy to make a 3D website"* (lands in `task_queue.jsonl`
    for whatever agent you run on the other side).
 
+For the paused-sentence hearing check, see the [Linphone phone test](linphone/README.md#hearing-test-on-your-phone).
+
 ### 5. The live web app (optional)
 
 `live/` is the same brain over WebSocket for the Luffy Call web app,

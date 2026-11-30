@@ -90,6 +90,16 @@ except Exception:  # pragma: no cover - very old baresip layout
 GREETING_FALLBACK = "Hey, it's Luffy. What's up?"
 
 
+def make_call_vad() -> VADProcessor:
+    # Quiet PCM can be a pause between words. Missing packets tell us
+    # even less, so allow a longer gap before the idle watchdog fires.
+    analyzer = SileroVADAnalyzer(
+        sample_rate=16000,
+        params=VADParams(confidence=0.5, start_secs=0.25,
+                         stop_secs=1.2, min_volume=0.6))
+    return VADProcessor(vad_analyzer=analyzer, audio_idle_timeout=2.5)
+
+
 def _caller_user(sip_from: str) -> str:
     """'sip:prateek123@sip.linphone.org' -> 'prateek123' ('' if unknown)."""
     s = (sip_from or "").strip()
@@ -334,10 +344,7 @@ class SipBot:
         )
         self.transport = transport
 
-        vad = VADProcessor(vad_analyzer=SileroVADAnalyzer(
-            sample_rate=16000,
-            params=VADParams(confidence=0.5, start_secs=0.25,
-                             stop_secs=0.5, min_volume=0.6)))
+        vad = make_call_vad()
         # Reuse the services preloaded by _warmup() — never build cold
         # ones here (a cold STT load mid-call lost the caller's speech
         # on 2026-11-29). Fall back to fresh instances only if warm-up

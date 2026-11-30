@@ -2,10 +2,9 @@
 server (~/workspace/luffy-call/live/server.py), re-expressed as Pipecat
 services so the SIP transport can drive them:
 
-- STT: faster-whisper TINY, int8, CPU — the exact confidence gating
-  as server.py (no_speech_prob > 0.6 or avg_logprob < -1.0 drops the
-  segment). NO hotwords, NO word-fix maps, NO fuzzy tricks, NO
-  initial-prompt priming (Prateek's rule). Model is WHISPER_MODEL
+- STT: faster-whisper TINY, int8, CPU — one transcript per caller turn.
+  Uncertain speech triggers a request to repeat the sentence.
+  No hotwords, word-fix maps, fuzzy tricks or initial-prompt priming (Prateek's rule). Model is WHISPER_MODEL
   from config (default "tiny" since 2026-11-30 ~01:00 IST — "small"
   was tried, 6-12 s turns were too slow; speed wins).
 - LLM: the fallback chain in llm_chain.py (FreePi DeepSeek v4.1
@@ -31,7 +30,7 @@ from typing import AsyncGenerator
 import numpy as np
 from loguru import logger
 
-from pipecat.frames.frames import Frame, TranscriptionFrame, TTSAudioRawFrame
+from pipecat.frames.frames import Frame, TranscriptionFrame, TTSAudioRawFrame, TTSSpeakFrame
 from pipecat.services.settings import STTSettings, TTSSettings
 from pipecat.services.stt_service import SegmentedSTTService
 from pipecat.services.tts_service import TTSService
@@ -46,6 +45,7 @@ STT_COMPUTE_TYPE = os.environ.get("WHISPER_COMPUTE_TYPE", "int8")
 STT_BEAM_SIZE = 5
 STT_MAX_NO_SPEECH_PROB = 0.6
 STT_MIN_AVG_LOGPROB = -1.0
+STT_MIN_WORD_PROB = 0.30
 
 
 class LocalWhisperSTT(SegmentedSTTService):
@@ -103,34 +103,43 @@ class LocalWhisperSTT(SegmentedSTTService):
         await asyncio.to_thread(self._load)
         return time.time() - t0
 
-    def _transcribe(self, pcm_bytes: bytes) -> str:
-        """Plain transcribe + confidence gate. Runs in a thread."""
-        self._load()
+    def _transcribe(self, pcm_bytes: bytes) -> str | None:
+        """Return the whole transcript, an empty string for silence, or None to ask again."""
         samples = (np.frombuffer(pcm_bytes, dtype=np.int16)
                    .astype(np.float32) / 32768.0)
-        if len(samples) < 8000:  # <0.5 s of audio: ignore (noise/click)
+        if not samples.any():
             return ""
+        self._load()
         segs, _ = self._model.transcribe(
             samples, beam_size=STT_BEAM_SIZE, language="en",
-            vad_filter=False)
+            vad_filter=False, word_timestamps=True, temperature=0.0,
+            # Review every decoded window here, including uncertain ones.
+            no_speech_threshold=None)
         kept = []
         for s in segs:
             if s.no_speech_prob > STT_MAX_NO_SPEECH_PROB:
                 logger.info(f"STT dropped non-speech "
                             f"(no_speech_prob={s.no_speech_prob:.2f}): "
                             f"{s.text.strip()!r}")
-                continue
+                return None
             if s.avg_logprob < STT_MIN_AVG_LOGPROB:
                 logger.info(f"STT dropped low-confidence "
                             f"(avg_logprob={s.avg_logprob:.2f}): "
                             f"{s.text.strip()!r}")
-                continue
-            kept.append(s.text)
-        return "".join(kept).strip()
+                return None
+            if not s.words or any(word.probability < STT_MIN_WORD_PROB
+                                  for word in s.words):
+                return None
+            kept.append(s.text.strip())
+        return " ".join(kept).strip() or None
 
     async def run_stt(self, audio: bytes) -> AsyncGenerator[Frame | None, None]:
         text = await asyncio.to_thread(self._transcribe, audio)
-        if text:
+        if text is None:
+            # Speak directly without putting a fragment in the caller's history.
+            yield TTSSpeakFrame("Could you repeat the whole sentence?",
+                                append_to_context=False)
+        elif text:
             # Yield the transcript; the base class (_push_segment_frames)
             # pushes it downstream and marks it finalized. Do NOT call
             # self._handle_transcription — no such method exists on

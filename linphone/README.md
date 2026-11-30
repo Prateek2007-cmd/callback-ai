@@ -3,7 +3,7 @@
 Muse gets a Linphone username. He can **ring Prateek first** on the
 Linphone app, and Prateek can **call Muse back** from the Linphone
 app. Live two-way talk, with **Luffy's own brain** — the same
-faster-whisper small STT (WHISPER_MODEL; was tiny until 2026-11-30), DeepSeek v4.1 Flash via FreePi, and Hatch
+faster-whisper tiny STT (int8 by default), DeepSeek v4.1 Flash via FreePi, and Hatch
 TTS as the live server. No PSTN, no phone number, no card, no KYC,
 no per-minute charge. Calls run over Wi-Fi / mobile data.
 
@@ -254,6 +254,36 @@ and Prateek can also **call Muse back** from Linphone (dial
 `sip:<muse-username>@sip.linphone.org` in the app) and get the
 same greeting.
 
+### Hearing test on your phone
+
+The Linphone bot waits for about 1.2 seconds of quiet audio before it
+transcribes. If packets stop arriving altogether, the watchdog allows a
+longer gap (2.5 seconds). G.711 calls use the SIP transport's existing
+8-to-16 kHz conversion. Faster-whisper tiny/int8 decodes the buffered turn
+and checks both segment and word confidence. If it flags part of the turn
+as unclear, the bot asks you to repeat the whole sentence.
+
+1. With this change running, follow the existing bot log with
+   `tail -f ~/luffy-linphone/service.log` (or watch the listener terminal).
+   Call the bot from Linphone and let the greeting finish.
+2. Say **“Can you”**, pause for about **0.7 seconds**, then say **“hear me?”**
+   Stay quiet. The bot should wait through the pause and answer once, for
+   example **“Yes, I can hear you.”** Look for one `STT: Can you hear me?`
+   after the last word. Capitalization and punctuation can vary. A reply
+   during the pause, a partial transcript, or
+   `no audio received while speaking, forcing speech stop` during the
+   pause is a failure.
+3. Say **“Please repeat these two words”**, pause the same way, then say
+   **“green umbrella.”** Expect one reply containing both words and one
+   complete `STT:` line. Repeat on speakerphone in your usual accent.
+   If testing narrowband specifically, check the call's negotiated codec
+   is PCMA or PCMU. An Opus call only checks the Opus path.
+4. Muffle the last word and try again. If the recognizer flags uncertainty,
+   expect **“Could you repeat the whole sentence?”** and no accepted
+   `STT:` line for that attempt. A confident but incorrect word still
+   counts as a hearing miss. Note the time from your last word to the
+   first audible reply to check the 3–6 second target on your phone.
+
 ## Known risks (honest)
 
 - **TLS / SRTP 488:** the free Linphone proxy rejects calls on a
@@ -274,13 +304,9 @@ same greeting.
   traversal pain a laptop behind home Wi-Fi can hit. If running
   on the laptop, baresip may need STUN (see `SIPConnection`
   `extra_params`: `medianat=stun`, `stunserver=...`).
-- **Hearing:** faster-whisper small STT (WHISPER_MODEL, switched
-  from tiny 2026-11-30) and the
-  same confidence gating as the live server. SIP audio is 8 kHz
-  narrowband (PCMA/PCMU) — worse than the app's 16 kHz mic — and
-  there is no echo cancellation, so Luffy's own voice on
-  speakerphone can trip barge-in. If it false-fires, tune the VAD
-  (`VADParams` in `sip_bot.py`), never add word lists.
+- **Hearing:** 8 kHz G.711 loses detail, and speakerphone echo can still
+  trigger barge-in. Tiny can also give a wrong word high confidence.
+  The phone test above checks the transcript as well as the reply.
 - **Turns feel slow:** the live-turn floor is ~2.9 s before SIP
   overhead (STT segment + LLM + TTS), same as the app.
 - **Piper TTS (Azure) — VERIFIED 2026-11-29** (`--check` dry-run:
