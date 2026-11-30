@@ -1,0 +1,10 @@
+[Unit]
+Description=Check Luffy Call live server every minute
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=60s
+Unit=luffy-call-server-watchdog.service
+
+[Install]
+WantedBy=timers.target

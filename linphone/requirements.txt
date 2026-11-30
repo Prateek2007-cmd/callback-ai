@@ -1,0 +1,7 @@
+pipecat-ai[sip]==1.17.0
+faster-whisper==1.2.1
+openai==3.60.0
+aiohttp==3.14.5
+numpy==2.5.5
+loguru==0.7.3
+edge-tts==7.4.1

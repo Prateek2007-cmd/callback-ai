@@ -1,0 +1,10 @@
+[Unit]
+Description=Check Luffy Call tunnel every minute
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=60s
+Unit=luffy-call-tunnel-watchdog.service
+
+[Install]
+WantedBy=timers.target

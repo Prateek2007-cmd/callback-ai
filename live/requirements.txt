@@ -1,0 +1,10 @@
+fastapi
+uvicorn
+websockets
+onnxruntime
+sherpa-onnx
+faster-whisper
+pipecat-ai
+requests
+numpy
+aiohttp

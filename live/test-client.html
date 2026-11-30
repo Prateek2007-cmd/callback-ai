@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Luffy Call LIVE — test client</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 640px; margin: 2rem auto;
+         padding: 0 1rem; background: #FFFBF5; color: #222; }
+  h1 { color: #E63E21; }
+  button { padding: .6rem 1.2rem; font-size: 1rem; margin-right: .5rem;
+           border: 1px solid #E63E21; background: #E63E21; color: #fff;
+           border-radius: 8px; cursor: pointer; }
+  button.ghost { background: #fff; color: #E63E21; }
+  button:disabled { opacity: .4; cursor: default; }
+  input { padding: .5rem; width: 100%; box-sizing: border-box; margin: .3rem 0 1rem; }
+  #state { font-weight: bold; margin: 1rem 0; }
+  #log { white-space: pre-wrap; background: #fff; border: 1px solid #ddd;
+        border-radius: 8px; padding: 1rem; min-height: 200px; font-size: .95rem; }
+  .user { color: #0F3D3E; } .luffy { color: #E63E21; } .sys { color: #888; }
+  #lat { font-size: .85rem; color: #555; margin-top: 1rem; }
+</style>
+</head>
+<body>
+<h1>Luffy Call LIVE — test client</h1>
+<p>Mic + speaker test for the live voice server. Audio is <b>not recorded</b> —
+only the text transcript is saved at call end.</p>
+<label>Server WS URL
+  <input id="url" value="ws://127.0.0.1:8092/">
+</label>
+<label>Bearer token (same as the slow API)
+  <input id="token" type="password" placeholder="paste token — never shared, stays in this page">
+</label>
+<button id="call">Start call</button>
+<button id="mute" class="ghost" disabled>Mute mic</button>
+<button id="end" class="ghost" disabled>End call</button>
+<div id="state">idle</div>
+<div id="log"></div>
+<div id="lat"></div>
+<script>
+const $ = id => document.getElementById(id);
+const logEl = $('log'), stateEl = $('state'), latEl = $('lat');
+let ws, actx, micStream, worklet, speakerTimer, muted = false;
+let playQueue = [], playing = false, nextPlayTime = 0;
+let turnStart = 0, firstAudioAt = 0;
+
+function logLine(cls, text) {
+  const d = document.createElement('div');
+  d.className = cls; d.textContent = text;
+  logEl.appendChild(d); logEl.scrollTop = logEl.scrollHeight;
+}
+function setState(s) { stateEl.textContent = s; }
+
+// ---- speaker: queue raw PCM16 16k mono chunks -------------------------
+function playPcm(buf) {
+  if (!actx) return;
+  const samples = new Int16Array(buf);
+  const audioBuf = actx.createBuffer(1, samples.length, 16000);
+  const ch = audioBuf.getChannelData(0);
+  for (let i = 0; i < samples.length; i++) ch[i] = samples[i] / 32768;
+  const src = actx.createBufferSource();
+  src.buffer = audioBuf; src.connect(actx.destination);
+  if (!firstAudioAt && turnStart) {
+    firstAudioAt = performance.now();
+    latEl.textContent = `turn: user stopped speaking → first audio ` +
+      `${((firstAudioAt - turnStart) / 1000).toFixed(2)}s`;
+  }
+  const t = Math.max(actx.currentTime, nextPlayTime);
+  src.start(t);
+  nextPlayTime = t + audioBuf.duration;
+}
+function stopAudio() { // barge-in: drop everything queued
+  nextPlayTime = actx ? actx.currentTime : 0;
+  playQueue = [];
+}
+
+// ---- mic: AudioWorklet downsamples to 16 kHz Int16 --------------------
+const WORKLET = `
+class Mic16k extends AudioWorkletProcessor {
+  constructor() { super(); this.buf = []; }
+  process(inputs) {
+    const input = inputs[0][0];
+    if (!input) return true;
+    const ratio = sampleRate / 16000;
+    for (let i = 0; i < input.length; i += ratio) {
+      const s = Math.max(-1, Math.min(1, input[Math.floor(i)]));
+      this.buf.push(s * 32767);
+      if (this.buf.length >= 320) { // 20 ms frames
+        const frame = new Int16Array(this.buf.splice(0, 320));
+        this.port.postMessage(frame.buffer, [frame.buffer]);
+      }
+    }
+    return true;
+  }
+}
+registerProcessor('mic16k', Mic16k);`;
+
+async function startCall() {
+  const url = $('url').value.trim();
+  const token = $('token').value.trim();
+  if (!token) { alert('Paste the Bearer token first.'); return; }
+  ws = new WebSocket(url);
+  ws.binaryType = 'arraybuffer';
+  ws.onopen = () => {
+    ws.send(JSON.stringify({type: 'auth', token}));
+    logLine('sys', 'connected, authenticating…');
+  };
+  ws.onmessage = async (ev) => {
+    if (typeof ev.data === 'string') {
+      const m = JSON.parse(ev.data);
+      if (m.type === 'state') {
+        setState(m.state + (m.authed ? ' (authed)' : ''));
+        if (m.state === 'listening') turnStart = performance.now();
+      } else if (m.type === 'transcript') {
+        logLine(m.role === 'user' ? 'user' : 'luffy',
+                (m.role === 'user' ? 'You: ' : 'Luffy: ') + m.text);
+        if (m.role === 'user') turnStart = performance.now();
+      } else if (m.type === 'stop_audio' || m.type === 'barge_in') {
+        stopAudio();
+        logLine('sys', m.type === 'barge_in'
+          ? `⛔ barge-in — Luffy stopped (truncated at: ${m.truncated_at || '…'})`
+          : '■ audio stopped');
+      } else if (m.type === 'handoff') {
+        logLine('sys', `↗ handed off to slow flow (message ${m.message_id || '?'})`);
+      } else if (m.type === 'error') {
+        logLine('sys', 'ERROR: ' + m.error);
+      } else if (m.type === 'end') {
+        logLine('sys', 'call ended: ' + (m.reason || ''));
+        stopCall();
+      }
+    } else {
+      playPcm(ev.data);
+    }
+  };
+  ws.onclose = () => { logLine('sys', 'websocket closed'); stopCall(); };
+  ws.onerror = () => logLine('sys', 'websocket error');
+
+  actx = new (window.AudioContext || window.webkitAudioContext)();
+  await actx.audioWorklet.addModule(
+    URL.createObjectURL(new Blob([WORKLET], {type: 'application/javascript'})));
+  micStream = await navigator.mediaDevices.getUserMedia({
+    audio: {echoCancellation: true, noiseSuppression: true, channelCount: 1}});
+  const src = actx.createMediaStreamSource(micStream);
+  worklet = new AudioWorkletNode(actx, 'mic16k');
+  worklet.port.onmessage = (e) => {
+    if (ws && ws.readyState === WebSocket.OPEN && !muted) ws.send(e.data);
+  };
+  src.connect(worklet);
+  $('call').disabled = true; $('mute').disabled = false; $('end').disabled = false;
+  setState('connecting…');
+}
+
+function stopCall() {
+  if (ws && ws.readyState === WebSocket.OPEN) ws.close();
+  ws = null;
+  if (micStream) micStream.getTracks().forEach(t => t.stop());
+  if (actx) actx.close(); actx = null;
+  $('call').disabled = false; $('mute').disabled = true; $('end').disabled = true;
+  setState('idle');
+}
+
+$('call').onclick = () => startCall().catch(e => {
+  logLine('sys', 'failed to start: ' + e.message); stopCall();
+});
+$('mute').onclick = () => {
+  muted = !muted;
+  if (ws && ws.readyState === WebSocket.OPEN)
+    ws.send(JSON.stringify({type: 'mute', muted}));
+  $('mute').textContent = muted ? 'Unmute mic' : 'Mute mic';
+};
+$('end').onclick = () => {
+  if (ws && ws.readyState === WebSocket.OPEN)
+    ws.send(JSON.stringify({type: 'end'}));
+  stopCall();
+};
+</script>
+</body>
+</html>

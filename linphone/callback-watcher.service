@@ -1,0 +1,18 @@
+[Unit]
+Description=Luffy Linphone call-back watcher — dial Prateek once when a queued call-back is due
+After=network-online.target luffy-linphone.service
+
+[Service]
+Type=oneshot
+User=azureuser
+WorkingDirectory=/home/azureuser/luffy-linphone
+ExecStart=/home/azureuser/luffy-linphone/venv/bin/python /home/azureuser/luffy-linphone/callback_watcher.py --once
+# The watcher needs sudo systemctl stop/start luffy-linphone — grant
+# azureuser passwordless sudo for those two commands only (visudo):
+#   azureuser ALL=(ALL) NOPASSWD: /bin/systemctl stop luffy-linphone, /bin/systemctl start luffy-linphone
+# Without that, the dial still runs but the listen service is not
+# stopped first (the dial process then fails to register — it exits
+# instead of dialling, and the task is marked failed, never looped).
+
+[Install]
+WantedBy=multi-user.target

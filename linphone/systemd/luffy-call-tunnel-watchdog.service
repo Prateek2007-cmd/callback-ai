@@ -1,0 +1,11 @@
+[Unit]
+Description=Luffy Call live-relay tunnel watchdog (18092)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+KillMode=none
+EnvironmentFile=/etc/environment
+Environment=HOME=/home/hatch
+ExecStart=/home/hatch/workspace/luffy-call/live/tunnel-watchdog.sh

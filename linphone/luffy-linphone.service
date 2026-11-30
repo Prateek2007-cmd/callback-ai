@@ -1,0 +1,47 @@
+# Luffy Linphone SIP bot — always-on listener (systemd service).
+#
+# Installed on the Azure VM (antseed-gateway) as
+# /etc/systemd/system/luffy-linphone.service. Runs the bot in listen
+# mode as azureuser, so Prateek can call Muse any time from the
+# Linphone app — no test window, no 5-minute rush.
+#
+# The bot itself waits indefinitely for a call: the Pipecat idle
+# timeout is disabled in listen mode (see sip_bot.py fix 7,
+# 2026-11-29). This service only covers process crashes / exits /
+# reboots: Restart=always brings it back, and enable makes it start
+# on boot.
+#
+# Warm-up loads the STT model + Piper voice + a real LLM round-trip
+# (~35 s on this VM) BEFORE registration, and refuses to register if
+# any of them fail. If the FreePi tunnel (Hatch VM) is down at start,
+# warm-up fails, the process exits 2, and systemd restarts it after
+# RestartSec — so it re-registers by itself once the tunnel is back.
+# While the tunnel is down mid-call the LLM turns fail, but the bot
+# stays registered and keeps answering (greeting is local Piper TTS);
+# the next call after the tunnel returns works again.
+#
+# Logs: ~/luffy-linphone/service.log (appended by systemd).
+# Check:  sudo systemctl status luffy-linphone
+# Stop:   sudo systemctl stop luffy-linphone
+# Start:  sudo systemctl start luffy-linphone
+# Logs:   tail -f ~/luffy-linphone/service.log
+#         sudo journalctl -u luffy-linphone -f
+[Unit]
+Description=Luffy Linphone SIP bot — listen for Prateek's calls
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=azureuser
+Group=azureuser
+WorkingDirectory=/home/azureuser/luffy-linphone
+ExecStart=/home/azureuser/luffy-linphone/venv/bin/python sip_bot.py
+Restart=always
+RestartSec=10
+TimeoutStartSec=180
+StandardOutput=append:/home/azureuser/luffy-linphone/service.log
+StandardError=append:/home/azureuser/luffy-linphone/service.log
+
+[Install]
+WantedBy=multi-user.target

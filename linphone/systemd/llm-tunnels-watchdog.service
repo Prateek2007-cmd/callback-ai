@@ -1,0 +1,11 @@
+[Unit]
+Description=LLM tunnels watchdog (FreePi + DeepAI to Azure)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+KillMode=none
+EnvironmentFile=/etc/environment
+Environment=HOME=/home/hatch
+ExecStart=/home/hatch/workspace/luffy-call/linphone/llm-tunnels-watchdog.sh
