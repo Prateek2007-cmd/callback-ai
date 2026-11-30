@@ -49,6 +49,7 @@ import asyncio
 import logging
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parent
@@ -90,6 +91,11 @@ except Exception:  # pragma: no cover - very old baresip layout
     RegistrationError = Exception
 
 GREETING_FALLBACK = "Hey, it's Luffy. What's up?"
+
+
+REGISTRATION_SECONDS = 240
+RENEW_AFTER_SECONDS = REGISTRATION_SECONDS - 60
+RETRY_AFTER_SECONDS = 30
 
 
 def _codec_or_warning(record):
@@ -325,6 +331,23 @@ class SipBot:
         if self._runner is not None:
             await self._runner.end(reason=reason)
 
+    async def _renew_registration(self, connection: SIPConnection):
+        await self._registered.wait()  # Startup owns the first REGISTER.
+        delay = RENEW_AFTER_SECONDS
+        while True:
+            await asyncio.sleep(delay)
+            try:
+                # Pipecat 1.17 exposes no refresh method on SIPConnection.
+                # Use its existing baresip agent. register() waits for REGISTER_OK.
+                await connection._ua.register(timeout=10)
+            except Exception as error:
+                delay = RETRY_AFTER_SECONDS
+                logger.warning(f"Linphone re-registration failed ({error}); "
+                               f"retrying in {delay}s")
+            else:
+                logger.info("Linphone re-registration confirmed by registrar")
+                delay = RENEW_AFTER_SECONDS
+
     def _build_connection(self) -> SIPConnection:
         trace = self.debug_sip or self.cfg.get("SIP_TRACE") == "1"
         return SIPConnection(
@@ -333,7 +356,7 @@ class SipBot:
             password=self.cfg.get("LUFFY_SIP_PASSWORD"),
             transport=self.cfg.get("SIP_TRANSPORT", "tls"),
             audio_codecs=self.cfg.audio_codecs(),
-            reg_interval=240,
+            reg_interval=REGISTRATION_SECONDS,
             # SIP trace captures the full SDP + baresip debug log.
             # Use it (SIP_TRACE=1 / --debug-sip) when diagnosing a
             # failure such as the outbound ENOSYS [38] — without it
@@ -581,8 +604,11 @@ class SipBot:
         self._runner = runner
         await runner.add_workers(worker)
         dial_task = None
+        renewal_task = None
         if self.dial_target is not None:
             dial_task = asyncio.create_task(self._run_dial())
+        else:
+            renewal_task = asyncio.create_task(self._renew_registration(connection))
         try:
             await runner.run()
         except RegistrationError as e:
@@ -597,6 +623,10 @@ class SipBot:
         finally:
             if dial_task is not None:
                 dial_task.cancel()
+            if renewal_task is not None:
+                renewal_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await renewal_task
         if self._fatal_error:
             logger.info("Bot stopped: registration failed")
             return 2

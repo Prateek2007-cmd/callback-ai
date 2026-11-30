@@ -630,3 +630,31 @@ the order was dropped. A second bug in the same call: the note
    audio, including sentence buffering. These are pipeline latencies.
    Skipped or unfinished stages show `n/a`, including LLM for a repeat
    request. The greeting does not count as a user turn.
+
+### Verify listener registration after four idle hours
+
+After the first successful registration, the listener waits 180 seconds,
+then sends another REGISTER on the same SIP user agent. The requested
+registration lifetime is 240 seconds. Each renewal waits up to 10 seconds
+for the registrar's answer. Success logs
+`Linphone re-registration confirmed by registrar`. A rejection, send
+failure or missing answer logs `Linphone re-registration failed (…); retrying in 30s`
+on each failed attempt. A confirmed retry restores the 180-second schedule.
+
+1. Install the patched listener on the usual host. When no call is active,
+   restart it once with `sudo systemctl restart luffy-linphone`. Follow
+   `tail -n 0 -F ~/luffy-linphone/service.log` during warm-up. Start the
+   clock at the new `Registered on Linphone as …` line. Record the output
+   of `systemctl show luffy-linphone -p InvocationID`.
+2. Leave the listener idle for **four hours**. Use a window with no
+   scheduled callbacks (the watcher restarts the listener to dial).
+   Expect a confirmation roughly every three minutes. Record any failures
+   and check that another attempt follows and eventually confirms.
+3. Check the InvocationID again. If it changed, repeat the idle window
+   because a restart creates a fresh binding. On the phone, open Linphone
+   with the configured Prateek account and call the bot's usual SIP contact.
+   The call should connect and play the greeting. Expect
+   `Incoming call from … — answering` and `Inbound call connected from …`
+   in the same service log. Hang up and check for `Call ended (participant left)`.
+   A SIP 500, missing inbound lines, or a listener that stops logging renewal
+   outcomes fails this test. Registrar confirmation alone cannot verify phone routing.
