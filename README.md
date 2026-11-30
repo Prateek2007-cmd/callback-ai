@@ -88,7 +88,7 @@ and provider delays can take longer.
 
 ### Get a free LLM
 
-You do not need Muse. Any ONE of these gives the bot a brain:
+Any ONE of these gives the bot a brain:
 
 - **Groq (recommended for strangers):** free tier, sign up at groq.com,
   create an API key, set `OPENAI_BASE_URL=
@@ -97,13 +97,11 @@ You do not need Muse. Any ONE of these gives the bot a brain:
 - **OpenAI / Together / any OpenAI-compatible endpoint:** same three
   settings, your key, your URL, your model.
 - **How the author got his free DeepSeek (optional, advanced):** the
-  chain in `linphone/llm_chain.py` also tries FreePi (free tier via
-  GitHub device flow, deepseek-v4.1-flash), DeepAI Code (free via Google
-  sign-in), 100milionseek (free key, 100M tokens/day) and FreeInference
-  (free key, Harvard research service). These are unofficial relays —
-  they can break, change limits, or disappear, and you must never send
-  secrets through them. They are NOT needed to run the bot; the Groq
-  route above is enough.
+  chain in `linphone/llm_chain.py` also tries 100milionseek (free key,
+  100M tokens/day) and FreeInference (free key, Harvard research
+  service). These are unofficial relays — they can break, change
+  limits, or disappear, and you must never send secrets through them.
+  They are NOT needed to run the bot; the Groq route above is enough.
 
 Create two Linphone accounts, one for the bot and one for you. Sign into
 the phone app with **your** account. Have an OpenAI-compatible chat
