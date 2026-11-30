@@ -90,6 +90,8 @@ try:
 except Exception:  # pragma: no cover - very old baresip layout
     RegistrationError = Exception
 
+LOGIN_HELP = ("Linphone login failed — check the bot username, password, "
+              "SIP transport and network access.")
 GREETING_FALLBACK = "Hey, it's Luffy. What's up?"
 
 
@@ -155,10 +157,15 @@ class SipBot:
         Returns True when every warm-up passed."""
         t_all = time.time()
         # 1. STT model (WHISPER_MODEL, default tiny, int8).
-        stt = LocalWhisperSTT(
-            model=self.cfg.get("WHISPER_MODEL", "tiny"),
-            compute_type=self.cfg.get("WHISPER_COMPUTE_TYPE", "int8"))
-        secs = await stt.preload()
+        try:
+            stt = LocalWhisperSTT(
+                model=self.cfg.get("WHISPER_MODEL", "tiny"),
+                compute_type=self.cfg.get("WHISPER_COMPUTE_TYPE", "int8"))
+            secs = await stt.preload()
+        except Exception:
+            logger.error("Speech model could not load — check WHISPER_MODEL "
+                         "and allow its first download, or use a local model path.")
+            return False
         logger.info(f"Warm-up: STT "
                     f"{self.cfg.get('WHISPER_MODEL', 'tiny')} ready "
                     f"in {secs:.1f}s")
@@ -195,7 +202,8 @@ class SipBot:
                         f"({nbytes} bytes dry-run)")
             break
         if tts is None:
-            logger.error("Warm-up: all TTS backends failed")
+            logger.error("No text-to-speech backend worked — check FFmpeg and Edge "
+                         "access or configure a local Piper voice.")
             return False
         self._tts = tts
         # 3. LLM — probe the whole fallback chain with a REAL chat
@@ -219,7 +227,8 @@ class SipBot:
         else:
             logger.warning("Warm-up: ALL LLM routes down — registering "
                            "anyway; calls will hear the brain-down "
-                           "message and their words will be queued")
+                           "message and their words will be queued. Check the "
+                           "key, endpoint and model in llm-keys.env or start your gateway.")
         return True
 
     async def _reset_for_next_call(self):
@@ -512,17 +521,16 @@ class SipBot:
 
         @transport.event_handler("on_error")
         async def on_error(transport, error):
-            logger.error(f"Transport error: {error}")
             # A failed REGISTER is fatal: without registration the bot
             # can neither receive nor place calls. Pipecat reports it
             # as an event (not an exception), so without this the
             # process would sit idle forever — verified 2026-11-29.
-            if "register" in str(error).lower() \
-                    and self._fatal_error is None:
+            if "register" not in str(error).lower():
+                logger.error(f"Transport error: {error}")
+                return
+            if self._fatal_error is None:
                 self._fatal_error = str(error)
-                logger.error("Registration failed — shutting down "
-                             "(wrong password, or no UDP route to "
-                             "sip.linphone.org from this host).")
+                logger.error(LOGIN_HELP)
                 asyncio.create_task(
                     self._shutdown("registration failed"))
 
@@ -596,7 +604,6 @@ class SipBot:
         # A failed warm-up refuses to register: fail loudly now, not
         # silently in the middle of Prateek's call.
         if not await self._warmup():
-            logger.error("Warm-up failed — not starting the bot")
             return 2
         connection = self._build_connection()
         worker = self._build_pipeline(connection)
@@ -611,11 +618,9 @@ class SipBot:
             renewal_task = asyncio.create_task(self._renew_registration(connection))
         try:
             await runner.run()
-        except RegistrationError as e:
-            logger.error(f"Linphone registration failed: {e}")
-            logger.error("On this VM that usually means UDP egress is "
-                         "blocked — run the bot on the Azure VM or a "
-                         "laptop instead (see README).")
+        except RegistrationError:
+            if self._fatal_error is None:
+                logger.error(LOGIN_HELP)
             return 2
         except Exception as e:
             logger.error(f"Bot failed: {type(e).__name__}: {e}")
@@ -897,8 +902,17 @@ def main() -> int:
     ap.add_argument("--log-level", default="INFO")
     args = ap.parse_args()
 
-    logging.basicConfig(level=args.log_level.upper())
-    cfg = Config(Path(args.env) if args.env else None)
+    try:
+        logging.basicConfig(level=args.log_level.upper())
+        cfg = Config(Path(args.env) if args.env else None)
+    except ValueError:
+        print("Invalid log level or config text — use INFO and a UTF-8 env file.",
+              file=sys.stderr)
+        return 2
+    except OSError:
+        print("Cannot read the SIP config — check the env file path and permissions.",
+              file=sys.stderr)
+        return 2
     if not (args.debug_sip or cfg.get("SIP_TRACE") == "1"):
         logging.getLogger("baresip.native").addFilter(_codec_or_warning)
 
@@ -921,8 +935,19 @@ def main() -> int:
         print(f"Listen mode: registered as "
               f"{cfg.luffy_sip_uri}, answering only "
               f"{cfg.get('PRATEEK_SIP_USER')}. Ctrl-C to stop.")
-    return asyncio.run(SipBot(cfg, dial_target,
-                              debug_sip=args.debug_sip).run())
+    try:
+        return asyncio.run(SipBot(cfg, dial_target,
+                                  debug_sip=args.debug_sip).run())
+    except KeyboardInterrupt:
+        return 130
+    except (OSError, UnicodeError):
+        print("Startup could not read a file — check the config and model paths and permissions.",
+              file=sys.stderr)
+        return 2
+    except ValueError:
+        print("Startup settings are invalid — check the SIP and audio settings in linphone.env.",
+              file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

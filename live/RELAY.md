@@ -127,11 +127,7 @@ curl -s -o /dev/null -w "%{http_code}\n" https://prateek-antseed.duckdns.org/luf
 
 ## 5. Verification (2026-11-27, all through the public internet path)
 
-Test tools (kept in this dir, temporary — not part of the live server):
-`echo-server.py` (tiny WS echo server on 127.0.0.1:8092, needs
-`websockets` — installed via `pip3 install --break-system-packages websockets==17.4`),
-`wss-echo-test.py` (WSS client, Bearer token read from
-`~/workspace/luffy-call/secret`, never printed).
+The following measurements used temporary WebSocket echo tools.
 
 - **Before the change**: `GET /luffy-call/health` → 200 (1.18 s),
   `GET /luffy-call/api/messages` (Bearer) → 200 (0.86 s).
@@ -165,10 +161,6 @@ Test tools (kept in this dir, temporary — not part of the live server):
 - **Handshake is 1.3–1.7 s** (TLS + proxy + tunnel). That is once per
   call, not per turn — but the app should show "connecting…" honestly
   and reconnect fast on drop.
-- The echo server is **stopped**. To re-test: `python3 echo-server.py`
-  (from this dir, background it), then `python3 wss-echo-test.py`.
-  Stop it before handing 8092 to the real server — only one process can
-  bind 8092.
 - If the real server binds a path other than `/`, it will 404 the
   stripped path — fix the server, not Caddy (or ask for the Caddy route
   to change to `handle` to preserve `/luffy-call/live`).
