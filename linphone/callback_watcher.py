@@ -49,6 +49,7 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE))
 
+import bridge
 from bridge import (call_active, due_proactive_calls, due_tasks,
                     load_tasks, mark_proactive_called, mark_task)  # noqa: E402
 from config import Config  # noqa: E402
@@ -72,26 +73,37 @@ def _dial_running() -> bool:
 
 def _dial_once(cfg: Config, greeting: str) -> tuple[bool, str]:
     """Stop the listen service, dial once over UDP, restart service.
-    Returns (answered_or_connected, log_path)."""
-    target = cfg.prateek_sip_uri()
-    log = BASE / f"callback-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}.log"
+    Returns (success, outcome note with log path)."""
+    log = BASE / f"callback-{datetime.now(timezone.utc):%Y%m%d-%H%M%S-%f}.log"
     env = dict(os.environ)
     env["SIP_TRANSPORT"] = "udp"
     env["LINPHONE_GREETING"] = greeting
     try:
-        _run(["sudo", "systemctl", "stop", "luffy-linphone"], timeout=30)
+        stopped = _run(["sudo", "systemctl", "stop", "luffy-linphone"], timeout=30)
+        if stopped.returncode:
+            return False, "could not stop listener; dial skipped"
         time.sleep(2)
-        r = _run([sys.executable, "sip_bot.py", "--dial", "--debug-sip"],
-                 cwd=str(BASE), env=env, timeout=300)
-        out = r.stdout + "\n" + r.stderr
-        log.write_text(out)
-        connected = ("CALL_ANSWERED" in out
-                     or "Call ended" in out)
-        return connected, str(log)
-    except subprocess.TimeoutExpired:
-        return False, f"dial timed out (300s), log {log}"
+        fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as output:
+            try:
+                result = subprocess.run(
+                    [sys.executable, "-u", "sip_bot.py", "--dial", "--debug-sip"],
+                    cwd=BASE, env=env, stdout=output, stderr=subprocess.STDOUT,
+                    timeout=300)
+            except subprocess.TimeoutExpired:
+                output.write(b"\nWatcher: dial timed out after 300s\n")
+                bridge.clear_call_active(BASE)
+                return False, f"dial timed out after 300s, log {log}"
+        if result.returncode:
+            return False, f"dial exited {result.returncode}, log {log}"
+        return True, f"dialled, log {log}"
     finally:
-        _run(["sudo", "systemctl", "start", "luffy-linphone"], timeout=30)
+        try:
+            started = _run(["sudo", "systemctl", "start", "luffy-linphone"], timeout=30)
+            if started.returncode:
+                print(f"Listener restart failed: {started.stderr.strip()}", file=sys.stderr)
+        except subprocess.TimeoutExpired:
+            print("Listener restart timed out", file=sys.stderr)
 
 
 def main() -> int:
@@ -160,20 +172,12 @@ def main() -> int:
               f"{active.get('started_at_utc', '?')}) — skipping, "
               f"will check again next minute")
         return 0
-    connected, log = _dial_once(cfg, greeting)
+    connected, note = _dial_once(cfg, greeting)
     if kind == "proactive":
         mark_proactive_called(BASE, entry["id"])
-    if connected:
-        if task is not None:
-            mark_task(BASE, task["id"], "done",
-                      f"dialled, log {log}")
-        print(f"callback watcher: dialled ({kind}), log {log}")
-    else:
-        if task is not None:
-            mark_task(BASE, task["id"], "failed",
-                      f"dial did not connect, log {log}")
-        print(f"callback watcher: dial did NOT connect ({kind}), "
-              f"task marked failed (log {log})")
+    if task is not None:
+        mark_task(BASE, task["id"], "done" if connected else "failed", note)
+    print(f"callback watcher ({kind}): {note}")
     return 0
 
 

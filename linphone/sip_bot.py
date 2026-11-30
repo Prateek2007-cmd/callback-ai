@@ -62,6 +62,8 @@ sys.path.insert(0, str(LIVE_DIR))
 
 import context as live_context  # noqa: E402  (Luffy card + project card)
 
+from call_timing import CallTiming
+
 import bridge  # noqa: E402  (shared memory + task queue + notes)
 import llm_chain  # noqa: E402  (LLM fallback chain)
 from config import Config  # noqa: E402
@@ -88,6 +90,11 @@ except Exception:  # pragma: no cover - very old baresip layout
     RegistrationError = Exception
 
 GREETING_FALLBACK = "Hey, it's Luffy. What's up?"
+
+
+def _codec_or_warning(record):
+    # The stack announces the actual receive codec when it installs its decoder.
+    return record.levelno >= logging.WARNING or "Set audio decoder:" in record.getMessage()
 
 
 def make_call_vad() -> VADProcessor:
@@ -118,6 +125,7 @@ class SipBot:
         self.transport: SIPTransport | None = None
         self._runner: WorkerRunner | None = None
         self._fatal_error: str | None = None
+        self._dial_answered = False
         self._registered = asyncio.Event()
         self._greeted = False
         self._call_done = asyncio.Event()
@@ -331,7 +339,7 @@ class SipBot:
             # failure such as the outbound ENOSYS [38] — without it
             # the answer's negotiated codec/encryption is invisible.
             sip_trace=trace,
-            native_log_level="debug" if trace else "warning",
+            native_log_level="debug",
         )
 
     def _build_pipeline(self, connection: SIPConnection) -> PipelineWorker:
@@ -395,8 +403,9 @@ class SipBot:
             transport.output(),
             aggregators.assistant(),
         ])
+        timing = CallTiming(stt, llm, tts)
         worker = PipelineWorker(
-            pipeline,
+            pipeline, observers=[timing],
             params=PipelineParams(audio_in_sample_rate=16000,
                                   audio_out_sample_rate=16000),
             # 2026-11-29 bug 7: Pipecat's PipelineWorker defaults to
@@ -437,6 +446,7 @@ class SipBot:
         async def on_dialout_answered(transport, data):
             logger.info(f"Outbound call answered "
                         f"({data.get('destination', '?')})")
+            self._dial_answered = True
             self._call_direction = "dial-out"
 
         @transport.event_handler("on_client_connected")
@@ -454,6 +464,8 @@ class SipBot:
         @transport.event_handler("on_client_disconnected")
         async def on_client_disconnected(transport, participant):
             logger.info("Call ended (participant left)")
+            timing.finish()
+            timing.turn = 0
             await self._finish_call()
             try:
                 bridge.clear_call_active(BASE)
@@ -462,7 +474,8 @@ class SipBot:
             self._call_done.set()
             # Stay registered for the next call — reset the greeting so
             # the next caller is greeted too (see _reset_for_next_call).
-            await self._reset_for_next_call()
+            if self.dial_target is None:
+                await self._reset_for_next_call()
 
         @transport.event_handler("on_dialout_error")
         async def on_dialout_error(transport, data):
@@ -510,6 +523,12 @@ class SipBot:
                 except Exception as e:
                     logger.error(f"Failed to reject: {e}")
 
+        async def on_closed(connection, data):
+            # An unanswered dial has no participant-disconnected event.
+            if self.dial_target is not None and not data.get("established"):
+                self._call_done.set()
+
+        connection.add_event_handler("call_closed", on_closed)
         connection.add_event_handler("incoming", on_incoming)
         return worker
 
@@ -542,6 +561,12 @@ class SipBot:
         else:
             logger.info(f"Dial started (session {session_id[:8]})")
 
+    async def _run_dial(self):
+        await self._dial_after_register()
+        await self._call_done.wait()
+        # The remote leg is gone. Queued TTS no longer has a listener.
+        await self._runner.cancel(reason="dial ended")
+
     async def run(self):
         # Warm up FIRST (STT model, TTS voice, real LLM round-trip),
         # before registration — a call must never wait on a cold model.
@@ -557,7 +582,7 @@ class SipBot:
         await runner.add_workers(worker)
         dial_task = None
         if self.dial_target is not None:
-            dial_task = asyncio.create_task(self._dial_after_register())
+            dial_task = asyncio.create_task(self._run_dial())
         try:
             await runner.run()
         except RegistrationError as e:
@@ -575,6 +600,8 @@ class SipBot:
         if self._fatal_error:
             logger.info("Bot stopped: registration failed")
             return 2
+        if self.dial_target is not None and not self._dial_answered:
+            return 1
         logger.info("Bot stopped (call ended or worker finished)")
         return 0
 
@@ -842,6 +869,8 @@ def main() -> int:
 
     logging.basicConfig(level=args.log_level.upper())
     cfg = Config(Path(args.env) if args.env else None)
+    if not (args.debug_sip or cfg.get("SIP_TRACE") == "1"):
+        logging.getLogger("baresip.native").addFilter(_codec_or_warning)
 
     if args.check:
         return asyncio.run(run_check(cfg))

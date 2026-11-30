@@ -601,3 +601,32 @@ the order was dropped. A second bug in the same call: the note
 - No new brain: if the live server's hearing is the problem, this
   has the same hearing. It fixes the *ringing* and the *interface*
   (a real call UI instead of the PWA), not the STT.
+
+### Verify watcher hang-up and call diagnostics on a phone
+
+1. With the reminder watcher enabled, call the listener, say “Call me in
+   one minute”, let it acknowledge, and hang up. Answer the reminder.
+   Say “What is two plus two?”, wait for “four”, then hang up from the
+   phone. Watch the new `callback-*.log` in the watcher directory.
+   Expect “Outbound call answered”, then “Call ended (participant left)”.
+   The dial process should exit immediately after cleanup. Check the task
+   in `task_queue.jsonl` is `done`, with the log path in its note, and
+   `systemctl is-active luffy-linphone` returns `active`. Call back
+   immediately and check the listener greets you.
+2. To exercise the existing 300-second limit, answer another watcher
+   reminder and keep talking past 300 seconds from dial-process startup.
+   The task should record a timeout, the listener should restart, and the
+   same dial log should still contain the earlier output.
+3. On an inbound call, follow `tail -f ~/luffy-linphone/service.log`.
+   Check the native **Set audio decoder:** line against the codec shown
+   on the phone (Opus 48000Hz, PCMA 8000Hz or PCMU 8000Hz). Repeat with
+   only PCMA or PCMU enabled on the phone to check narrowband, then restore
+   the phone settings. Watcher dials write these diagnostics in their own
+   callback log. A codec offer or a registered codec is not the decoder.
+4. Ask “What is two plus two?” and “What is three plus four?” separately.
+   Expect one `Turn N latency stt_ms=… llm_ms=… tts_ms=…` line per
+   question. STT runs from VAD stop to transcript, LLM from context
+   submission to first text, and TTS from first input text to first output
+   audio, including sentence buffering. These are pipeline latencies.
+   Skipped or unfinished stages show `n/a`, including LLM for a repeat
+   request. The greeting does not count as a user turn.
